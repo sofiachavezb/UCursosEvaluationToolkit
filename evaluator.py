@@ -16,13 +16,26 @@ class Evaluator:
             processed_submissions_folder: str|os.PathLike,
             test_cases: Dict[str, List[Dict[str, Any]]],
             map_functions: Callable[[List[str]], Dict[str, str]],
-            map_files: Callable[[List[str]], Dict[str, str]]):
+            map_files: Callable[[List[str]], Dict[str, str]],
+            message_header: str = None,
+            message_footer: str = None,
+            message_header_options: List[str] = None,
+            message_footer_options: List[str] = None,
+            custom_test_feedback: bool = False,
+            custom_general_feedback: bool = False,
+
+            floating_point_precision: int = 3):
         """
         Args
         processed_submissions_folder: Path to the folder containing processed student submissions
         test_cases: Dict[str, List[Dict[str, Any]]] Dictionary mapping test names to their test cases
         map_functions: Callable[[List[str]], Dict[str, str]] Function to map student function names
         map_files: Callable[[List[str]], Dict[str, str]] Function to map student file names
+        message_header: Optional header message to add before the generated student evaluation report
+        message_footer: Optional footer message to add after the generated student evaluation report
+        message_header_options: List of options for the header message
+        message_footer_options: List of options for the footer message
+        add_custom_messages: Whether to add custom messages to the evaluation report
         """
         assert os.path.exists(processed_submissions_folder), "Processed submissions folder does not exist"
         
@@ -31,7 +44,14 @@ class Evaluator:
         self.map_functions = map_functions
         self.map_files = map_files
 
-        self.floating_point_precision = 3
+        self.message_header = message_header
+        self.message_footer = message_footer
+        self.message_header_options = message_header_options
+        self.message_footer_options = message_footer_options
+        self.custom_test_feedback = custom_test_feedback
+        self.custom_general_feedback = custom_general_feedback
+        self.floating_point_precision = floating_point_precision
+
 
     def normalize_string(self, string:str) -> str:
         """Clean up filenames and function names for matching"""
@@ -244,13 +264,17 @@ class Evaluator:
         return scores, max_total_score, messages
                 
 
-    def evaluate_student(self, student_dir):
+    def evaluate_student(self, student_dir)-> Tuple[Dict[str, int|float], Dict[str, int|float], Dict[str, List[str]]]:
         """Test a single student's submission"""
 
         student_files = [f for f in os.listdir(student_dir) if f.endswith('.py')]
         normalized_files = [self.normalize_string(f) for f in student_files]
         mapped_files = self.map_files(normalized_files)
 
+        tests_scores = {}
+        tests_max_scores = {}
+        tests_messages = {}
+        
         for test_name, test_info in self.TEST_CASES.items():
             
             print()
@@ -286,10 +310,82 @@ class Evaluator:
             
             print()
             print(f"Got {scores} out of {max_total_score} for {test_name}")
-            print(f"Messages:")
-            for message in messages or []:
-                print(f"- {message}")
-            print(sum(scores), "/", max_total_score)
+
+            if self.custom_test_feedback:
+                test_feedback = input(f"Enter feedback for {test_name} (or press Enter to skip): ").strip()
+                if test_feedback:
+                    messages.append(test_feedback)
+                    
+            tests_scores[test_name] = scores
+            tests_max_scores[test_name] = max_total_score
+            tests_messages[test_name] = messages
+
+        return tests_scores, tests_max_scores, tests_messages
+    
+    def generate_report(self, tests_scores: Dict[str, int|float], tests_max_scores: Dict[str, int|float], tests_messages: Dict[str, List[str]]) -> str:
+        """Generate a report string for a student's evaluation"""
+        report_lines = []
+        total_score = 0
+        total_max_score = 0
+        print(f"Generating report. The student got the following scores:")
+        for test_name in tests_scores:
+            
+            max_score = tests_max_scores[test_name]
+    
+            if max_score is not None:
+                total_max_score += max_score        
+                obtained_score = sum(tests_scores[test_name])
+                total_score += obtained_score 
+                text = f"{test_name}: {obtained_score}/{max_score}"
+                report_lines.append(text)
+                print(text)
+            else:
+                report_lines.append(f"{test_name}")
+
+            messages = tests_messages[test_name]
+            for message in messages:
+                if message:
+                    print(f"{message}")
+                    report_lines.append(f"{message}")
+            
+            report_lines.append("")
+
+        header = []
+        if self.message_header:
+            header.append(self.message_header)
+
+        if self.message_header_options:
+            print(f"Available header options:")
+            for i, option in enumerate(self.message_header_options):
+                print(f"{i+1}. {option}")
+            options = input("Enter the numbers of the options to include in the header, separated by spaces (or press Enter to skip): ")
+            if options.strip():
+                selected_indices = [int(x)-1 for x in options.split() if x.isdigit() and 0 < int(x) <= len(self.message_header_options)]
+                for index in selected_indices:
+                    header.append(self.message_header_options[index])
+
+        general_feedback = []
+        if self.custom_general_feedback:
+            general_feedback = input("Enter general feedback to include in the report (or press Enter to skip): ").strip()
+            if general_feedback:
+                general_feedback = [general_feedback]
+        footer = []
+        if self.message_footer:
+            footer.append(self.message_footer)
+        if self.message_footer_options:
+            print(f"Available footer options:")
+            for i, option in enumerate(self.message_footer_options):
+                print(f"{i+1}. {option}")
+            options = input("Enter the numbers of the options to include in the footer, separated by spaces (or press Enter to skip): ")
+            if options.strip():
+                selected_indices = [int(x)-1 for x in options.split() if x.isdigit() and 0 < int(x) <= len(self.message_footer_options)]
+                for index in selected_indices:
+                    footer.append(self.message_footer_options[index])
+
+        score = [f"\nTotal : {total_score}/{total_max_score}\n"]
+
+        report = "\n".join(header + report_lines + general_feedback + score + footer)
+        return report
 
     def evaluate_students(
             self,
@@ -318,12 +414,16 @@ class Evaluator:
                 student_dir = os.path.join(self.processed_submissions_folder, student)
 
                 if os.path.isdir(student_dir):
-                    self.evaluate_student(student_dir)
+                    tests_scores, tests_max_scores, tests_messages = self.evaluate_student(student_dir)
 
                 else:
                     print(f"{student} is not a directory. Skipping...")
 
                 print(f"\n\n")
+                report = self.generate_report(tests_scores, tests_max_scores, tests_messages)
+                if report:
+                    print(report)
+
                 print(f"Continue to next student? Press Enter to continue or anything to repeat.")
                 if input() == '':
                     break
